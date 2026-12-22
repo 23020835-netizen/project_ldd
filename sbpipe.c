@@ -9,7 +9,6 @@
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-#include <linux/version.h>
 #include <linux/wait.h>
 
 #define DEVICE_NAME        "sbpipe"
@@ -318,11 +317,7 @@ static int __init sbpipe_init(void)
 	if (ret < 0)
 		return ret;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
 	sbclass = class_create(DEVICE_NAME);
-#else
-	sbclass = class_create(THIS_MODULE, DEVICE_NAME);
-#endif
 	if (IS_ERR(sbclass)) {
 		ret = PTR_ERR(sbclass);
 		goto err_region;
