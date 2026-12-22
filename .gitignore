@@ -10,3 +10,5 @@
 .cache.mk
 modules.order
 Module.symvers
+tests/test_func
+tests/test_stress
