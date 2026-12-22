@@ -36,13 +36,13 @@ CAUGHT=0
 
 echo ""
 echo "--- Chay test_func tren buggy/sbpipe.ko (ky vong TC08 that bai) ---"
-if ! ./tests/test_func; then
+if ! timeout 20s ./tests/test_func; then
     CAUGHT=1
 fi
 
 echo ""
 echo "--- Chay test_stress (10s) tren buggy/sbpipe.ko (ky vong TC14 that bai) ---"
-if ! ./tests/test_stress 10; then
+if ! timeout 25s ./tests/test_stress 10; then
     CAUGHT=1
 fi
 

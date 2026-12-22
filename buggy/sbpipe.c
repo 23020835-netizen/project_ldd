@@ -60,7 +60,10 @@ static ssize_t sbpipe_ring_read(struct sbpipe_dev *dev,
 		return -EFAULT;
 
 	dev->head = (dev->head + len) % dev->capacity;
-	dev->count -= len;
+	if (dev->count >= len)
+		dev->count -= len;
+	else
+		dev->count = 0;
 	return (ssize_t)len;
 }
 
@@ -82,7 +85,10 @@ static ssize_t sbpipe_ring_write(struct sbpipe_dev *dev,
 		return -EFAULT;
 
 	dev->tail = (dev->tail + len) % dev->capacity;
-	dev->count += len;
+	if (dev->count + len <= dev->capacity)
+		dev->count += len;
+	else
+		dev->count = dev->capacity;
 	return (ssize_t)len;
 }
 
