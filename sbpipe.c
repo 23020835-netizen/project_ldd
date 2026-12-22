@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
@@ -273,13 +274,36 @@ static ssize_t sbpipe_write(struct file *filp, const char __user *ubuf,
 	return sbpipe_write_normal(filp, dev, ubuf, count);
 }
 
-/* Sẽ bổ sung poll ở Issue #6 */
+static __poll_t sbpipe_poll(struct file *filp, struct poll_table_struct *wait)
+{
+	struct sbpipe_dev *dev = filp->private_data;
+	__poll_t mask = 0;
+
+	/* Đăng ký 2 hàng đợi chờ vào bảng poll (chỉ đăng ký, KHÔNG ngủ ở đây) */
+	poll_wait(filp, &dev->read_wq, wait);
+	poll_wait(filp, &dev->write_wq, wait);
+
+	/* Kiểm tra trạng thái hiện tại của thiết bị dưới khóa mutex */
+	mutex_lock(&dev->lock);
+	if (dev->count > 0)
+		mask |= EPOLLIN | EPOLLRDNORM;   /* Có dữ liệu -> đọc được */
+	else if (dev->writers == 0)
+		mask |= EPOLLHUP;                /* Buffer rỗng và hết writer -> EOF */
+
+	if (dev->count < dev->capacity)
+		mask |= EPOLLOUT | EPOLLWRNORM;  /* Còn chỗ trống -> ghi được */
+	mutex_unlock(&dev->lock);
+
+	return mask;
+}
+
 static const struct file_operations sbpipe_fops = {
 	.owner   = THIS_MODULE,
 	.open    = sbpipe_open,
 	.release = sbpipe_release,
 	.read    = sbpipe_read,
 	.write   = sbpipe_write,
+	.poll    = sbpipe_poll,
 };
 
 static int __init sbpipe_init(void)
