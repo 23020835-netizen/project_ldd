@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/uaccess.h>
 #include <linux/version.h>
 #include <linux/wait.h>
 
@@ -34,6 +35,61 @@ struct sbpipe_dev {
 static dev_t base_devt;
 static struct class *sbclass;
 static struct sbpipe_dev sbdevs[NUM_DEVICES];
+
+/* Ring buffer helpers (caller must hold dev->lock) */
+
+/*
+ * Đọc đúng len byte (len <= dev->count) từ ring buffer ra user space.
+ * Nếu copy_to_user lỗi -> trả -EFAULT, giữ nguyên head/tail/count.
+ */
+static __maybe_unused ssize_t sbpipe_ring_read(struct sbpipe_dev *dev,
+					       char __user *ubuf, size_t len)
+{
+	size_t first, second;
+
+	if (len == 0)
+		return 0;
+
+	first = min(len, dev->capacity - dev->head);
+	second = len - first;
+
+	if (copy_to_user(ubuf, dev->buf + dev->head, first))
+		return -EFAULT;
+
+	if (second > 0 && copy_to_user(ubuf + first, dev->buf, second))
+		return -EFAULT;
+
+	dev->head = (dev->head + len) % dev->capacity;
+	dev->count -= len;
+	return (ssize_t)len;
+}
+
+/*
+ * Ghi đúng len byte (len <= dev->capacity - dev->count) từ user space vào ring buffer.
+ * Nếu copy_from_user lỗi -> trả -EFAULT, giữ nguyên head/tail/count và dữ liệu cũ.
+ */
+static __maybe_unused ssize_t sbpipe_ring_write(struct sbpipe_dev *dev,
+						const char __user *ubuf,
+						size_t len)
+{
+	size_t first, second;
+
+	if (len == 0)
+		return 0;
+
+	first = min(len, dev->capacity - dev->tail);
+	second = len - first;
+
+	if (copy_from_user(dev->buf + dev->tail, ubuf, first))
+		return -EFAULT;
+
+	if (second > 0 && copy_from_user(dev->buf, ubuf + first, second))
+		return -EFAULT;
+
+	dev->tail = (dev->tail + len) % dev->capacity;
+	dev->count += len;
+	return (ssize_t)len;
+}
 
 static int sbpipe_open(struct inode *inode, struct file *filp)
 {
