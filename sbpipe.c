@@ -19,17 +19,17 @@ module_param(capacity, uint, 0444);
 MODULE_PARM_DESC(capacity, "Ring buffer capacity in bytes (default: 4096)");
 
 struct sbpipe_dev {
-	dev_t devt;
-	struct cdev cdev;
-	char *buf;
-	size_t capacity;
-	size_t head;
-	size_t tail;
-	size_t count;
-	unsigned int writers;
-	struct mutex lock;
-	wait_queue_head_t read_wq;
-	wait_queue_head_t write_wq;
+	dev_t devt;                 /* Số hiệu thiết bị (major, minor) */
+	struct cdev cdev;           
+	char *buf;                  /* Mảng cấp phát động làm ring buffer */
+	size_t capacity;            /* Dung lượng tối đa của ring buffer (byte) */
+	size_t head;                /* Vị trí byte cũ nhất chuẩn bị đọc ra */
+	size_t tail;                /* Vị trí trống kế tiếp chuẩn bị ghi vào */
+	size_t count;               /* Số byte dữ liệu hiện có trong buffer */
+	unsigned int writers;       /* Số file đang mở có quyền ghi (để biết EOF) */
+	struct mutex lock;          /* Khóa bảo vệ toàn bộ các biến buf, capacity, head, tail, count */
+	wait_queue_head_t read_wq;  /* Hàng đợi các reader đang ngủ chờ dữ liệu/EOF */
+	wait_queue_head_t write_wq; /* Hàng đợi các writer đang ngủ chờ chỗ trống */
 };
 
 static dev_t base_devt;
@@ -42,23 +42,26 @@ static struct sbpipe_dev sbdevs[NUM_DEVICES];
  * Đọc đúng len byte (len <= dev->count) từ ring buffer ra user space.
  * Nếu copy_to_user lỗi -> trả -EFAULT, giữ nguyên head/tail/count.
  */
-static __maybe_unused ssize_t sbpipe_ring_read(struct sbpipe_dev *dev,
-					       char __user *ubuf, size_t len)
+static ssize_t sbpipe_ring_read(struct sbpipe_dev *dev,
+				char __user *ubuf, size_t len)
 {
 	size_t first, second;
 
 	if (len == 0)
 		return 0;
 
+	/* Chia làm tối đa 2 đoạn nếu dữ liệu bọc từ cuối mảng về đầu mảng */
 	first = min(len, dev->capacity - dev->head);
 	second = len - first;
 
+	/* Copy ra user space trước; nếu lỗi trả -EFAULT mà chưa sửa head/count */
 	if (copy_to_user(ubuf, dev->buf + dev->head, first))
 		return -EFAULT;
 
 	if (second > 0 && copy_to_user(ubuf + first, dev->buf, second))
 		return -EFAULT;
 
+	/* Copy thành công 100% mới dịch head và xóa dữ liệu khỏi buffer */
 	dev->head = (dev->head + len) % dev->capacity;
 	dev->count -= len;
 	return (ssize_t)len;
@@ -77,15 +80,18 @@ static __maybe_unused ssize_t sbpipe_ring_write(struct sbpipe_dev *dev,
 	if (len == 0)
 		return 0;
 
+	/* Chia làm tối đa 2 đoạn nếu vùng trống bọc qua cuối mảng */
 	first = min(len, dev->capacity - dev->tail);
 	second = len - first;
 
+	/* Copy từ user space vào vùng trống; lỗi thì trả -EFAULT, chưa sửa tail/count */
 	if (copy_from_user(dev->buf + dev->tail, ubuf, first))
 		return -EFAULT;
 
 	if (second > 0 && copy_from_user(dev->buf, ubuf + first, second))
 		return -EFAULT;
 
+	/* Copy thành công 100% mới cập nhật tail và tăng count */
 	dev->tail = (dev->tail + len) % dev->capacity;
 	dev->count += len;
 	return (ssize_t)len;
@@ -95,43 +101,89 @@ static int sbpipe_open(struct inode *inode, struct file *filp)
 {
 	struct sbpipe_dev *dev;
 
+	/* Tìm đúng struct sbpipe_dev của sbpipe0 hoặc sbpipe1 và lưu vào filp */
 	dev = container_of(inode->i_cdev, struct sbpipe_dev, cdev);
 	filp->private_data = dev;
 
+	/* Nếu mở có quyền ghi (O_WRONLY/O_RDWR) thì tăng số writer */
 	if (filp->f_mode & FMODE_WRITE) {
 		mutex_lock(&dev->lock);
 		dev->writers++;
 		mutex_unlock(&dev->lock);
 	}
 
+	/* Báo VFS đây là thiết bị dạng stream -> lseek() tự trả về -ESPIPE */
 	return stream_open(inode, filp);
 }
 
 static int sbpipe_release(struct inode *inode, struct file *filp)
 {
 	struct sbpipe_dev *dev = filp->private_data;
-	bool wake_readers = false;
 
 	if (filp->f_mode & FMODE_WRITE) {
 		mutex_lock(&dev->lock);
 		if (dev->writers > 0)
 			dev->writers--;
 		if (dev->writers == 0)
-			wake_readers = true;
+			wake_up_interruptible(&dev->read_wq); // Hết writer thì gọi các reader dậy
 		mutex_unlock(&dev->lock);
-
-		if (wake_readers)
-			wake_up_interruptible(&dev->read_wq);
 	}
 
 	return 0;
 }
 
-/* Sẽ bổ sung read, write, poll ở các Issue #3 - #6 */
+static ssize_t sbpipe_read(struct file *filp, char __user *ubuf,
+			   size_t count, loff_t *ppos)
+{
+	struct sbpipe_dev *dev = filp->private_data;
+	size_t to_read;
+	ssize_t ret;
+
+	if (count == 0)
+		return 0;
+
+	while(1) {
+		/* 1. Lấy khóa */
+		if (mutex_lock_interruptible(&dev->lock))
+			return -ERESTARTSYS;
+
+		/* 2. Có dữ liệu -> đọc luôn rồi thoát */
+		if (dev->count > 0) {
+			to_read = min(count, dev->count);
+			ret = sbpipe_ring_read(dev, ubuf, to_read);
+			mutex_unlock(&dev->lock);
+			if (ret > 0)
+				wake_up_interruptible(&dev->write_wq);
+			return ret;
+		}
+
+		/* 3. Buffer rỗng & hết writer -> EOF */
+		if (dev->writers == 0) {
+			mutex_unlock(&dev->lock);
+			return 0;
+		}
+
+		/* 4. Buffer rỗng & O_NONBLOCK -> báo thử lại sau */
+		if (filp->f_flags & O_NONBLOCK) {
+			mutex_unlock(&dev->lock);
+			return -EAGAIN;
+		}
+
+		/* 5. Nhả khóa rồi đi ngủ*/
+		mutex_unlock(&dev->lock);
+
+		if (wait_event_interruptible(dev->read_wq,
+									 dev->count > 0 || dev->writers == 0))
+			return -ERESTARTSYS; // Đang ngủ mà bị signal -> báo mã lỗi
+	}
+}
+
+/* Sẽ bổ sung write, poll ở các Issue #5 - #6 */
 static const struct file_operations sbpipe_fops = {
 	.owner   = THIS_MODULE,
 	.open    = sbpipe_open,
 	.release = sbpipe_release,
+	.read    = sbpipe_read,
 };
 
 static int __init sbpipe_init(void)
