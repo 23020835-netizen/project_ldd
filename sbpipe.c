@@ -35,9 +35,47 @@ static dev_t base_devt;
 static struct class *sbclass;
 static struct sbpipe_dev sbdevs[NUM_DEVICES];
 
-/* Sẽ bổ sung open, release, read, write, poll ở các Issue #2 - #6 */
+static int sbpipe_open(struct inode *inode, struct file *filp)
+{
+	struct sbpipe_dev *dev;
+
+	dev = container_of(inode->i_cdev, struct sbpipe_dev, cdev);
+	filp->private_data = dev;
+
+	if (filp->f_mode & FMODE_WRITE) {
+		mutex_lock(&dev->lock);
+		dev->writers++;
+		mutex_unlock(&dev->lock);
+	}
+
+	return stream_open(inode, filp);
+}
+
+static int sbpipe_release(struct inode *inode, struct file *filp)
+{
+	struct sbpipe_dev *dev = filp->private_data;
+	bool wake_readers = false;
+
+	if (filp->f_mode & FMODE_WRITE) {
+		mutex_lock(&dev->lock);
+		if (dev->writers > 0)
+			dev->writers--;
+		if (dev->writers == 0)
+			wake_readers = true;
+		mutex_unlock(&dev->lock);
+
+		if (wake_readers)
+			wake_up_interruptible(&dev->read_wq);
+	}
+
+	return 0;
+}
+
+/* Sẽ bổ sung read, write, poll ở các Issue #3 - #6 */
 static const struct file_operations sbpipe_fops = {
-	.owner = THIS_MODULE,
+	.owner   = THIS_MODULE,
+	.open    = sbpipe_open,
+	.release = sbpipe_release,
 };
 
 static int __init sbpipe_init(void)
