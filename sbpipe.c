@@ -143,7 +143,7 @@ static ssize_t sbpipe_read(struct file *filp, char __user *ubuf,
 	if (count == 0)
 		return 0;
 
-	while(1) {
+	while (1) {
 		/* 1. Lấy khóa */
 		if (mutex_lock_interruptible(&dev->lock))
 			return -ERESTARTSYS;
@@ -170,12 +170,12 @@ static ssize_t sbpipe_read(struct file *filp, char __user *ubuf,
 			return -EAGAIN;
 		}
 
-		/* 5. Nhả khóa rồi đi ngủ*/
+		/* 5. Nhả khóa rồi đi ngủ */
 		mutex_unlock(&dev->lock);
 
 		if (wait_event_interruptible(dev->read_wq,
-									 dev->count > 0 || dev->writers == 0))
-			return -ERESTARTSYS; // Đang ngủ mà bị signal -> báo mã lỗi
+					     dev->count > 0 || dev->writers == 0))
+			return -ERESTARTSYS; /* Đang ngủ mà bị signal -> báo mã lỗi */
 	}
 }
 
