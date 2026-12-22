@@ -16,6 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 STRESS_SECS="${1:-60}"
+TEST_LOG="$SCRIPT_DIR/test_last_run.log"
 DMESG_LOG="$SCRIPT_DIR/dmesg_last_run.log"
 OVERALL_FAIL=0
 
@@ -23,6 +24,9 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "ERROR: Vui long chay bang root (vi du: sudo ./run_tests.sh)"
     exit 1
 fi
+
+# Tự động vừa in ra màn hình vừa lưu toàn bộ log gốc ra test_last_run.log
+exec > >(tee "$TEST_LOG") 2>&1
 
 CPUS="$(nproc)"
 
@@ -124,6 +128,7 @@ rmmod sbpipe 2>/dev/null || true
 
 echo ""
 echo "========================================================"
+echo "  Full test log saved to         : $TEST_LOG"
 echo "  Full dmesg (clean run) saved to: $DMESG_LOG"
 if [ "$OVERALL_FAIL" -eq 0 ]; then
     echo "  OVERALL RESULT: PASS (TC01 - TC16, exit 0)"
