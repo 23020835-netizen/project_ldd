@@ -11,8 +11,9 @@
 #include <linux/version.h>
 #include <linux/wait.h>
 
-#define DEVICE_NAME "sbpipe"
-#define NUM_DEVICES 2
+#define DEVICE_NAME        "sbpipe"
+#define NUM_DEVICES        2
+#define SBPIPE_ATOMIC_SIZE 64
 
 static unsigned int capacity = 4096;
 module_param(capacity, uint, 0444);
@@ -71,9 +72,8 @@ static ssize_t sbpipe_ring_read(struct sbpipe_dev *dev,
  * Ghi đúng len byte (len <= dev->capacity - dev->count) từ user space vào ring buffer.
  * Nếu copy_from_user lỗi -> trả -EFAULT, giữ nguyên head/tail/count và dữ liệu cũ.
  */
-static __maybe_unused ssize_t sbpipe_ring_write(struct sbpipe_dev *dev,
-						const char __user *ubuf,
-						size_t len)
+static ssize_t sbpipe_ring_write(struct sbpipe_dev *dev,
+				 const char __user *ubuf, size_t len)
 {
 	size_t first, second;
 
@@ -178,12 +178,108 @@ static ssize_t sbpipe_read(struct file *filp, char __user *ubuf,
 	}
 }
 
-/* Sẽ bổ sung write, poll ở các Issue #5 - #6 */
+/*
+ * Ghi nguyên tử (atomic): dùng khi count <= 64 byte (và count <= capacity).
+ * Phải chờ đến khi đủ chỗ cho TOÀN BỘ count byte rồi mới ghi 1 lần duy nhất.
+ */
+static ssize_t sbpipe_write_atomic(struct file *filp, struct sbpipe_dev *dev,
+				   const char __user *ubuf, size_t count)
+{
+	size_t free_space;
+	ssize_t ret;
+
+	while (1) {
+		/* 1. Lấy khóa */
+		if (mutex_lock_interruptible(&dev->lock))
+			return -ERESTARTSYS;
+
+		/* 2. Đủ chỗ cho toàn bộ count byte -> ghi trọn 1 lần rồi thoát */
+		free_space = dev->capacity - dev->count;
+		if (free_space >= count) {
+			ret = sbpipe_ring_write(dev, ubuf, count);
+			mutex_unlock(&dev->lock);
+			if (ret > 0)
+				wake_up_interruptible(&dev->read_wq);
+			return ret;
+		}
+
+		/* 3. Chưa đủ chỗ cho cả gói & O_NONBLOCK -> báo thử lại sau */
+		if (filp->f_flags & O_NONBLOCK) {
+			mutex_unlock(&dev->lock);
+			return -EAGAIN;
+		}
+
+		/* 4. Nhả khóa rồi đi ngủ chờ đủ chỗ cho cả count byte */
+		mutex_unlock(&dev->lock);
+
+		if (wait_event_interruptible(dev->write_wq,
+					     dev->capacity - dev->count >= count))
+			return -ERESTARTSYS;
+	}
+}
+
+/*
+ * Ghi thường (nhiều byte nhất có thể): dùng khi count > 64 byte (hoặc count > capacity).
+ * Chỉ cần còn ít nhất 1 byte trống là ghi tối đa số byte vừa chỗ trống.
+ */
+static ssize_t sbpipe_write_normal(struct file *filp, struct sbpipe_dev *dev,
+				   const char __user *ubuf, size_t count)
+{
+	size_t free_space, to_write;
+	ssize_t ret;
+
+	while (1) {
+		/* 1. Lấy khóa */
+		if (mutex_lock_interruptible(&dev->lock))
+			return -ERESTARTSYS;
+
+		/* 2. Còn chỗ trống -> ghi nhiều byte nhất có thể rồi thoát */
+		free_space = dev->capacity - dev->count;
+		if (free_space > 0) {
+			to_write = min(count, free_space);
+			ret = sbpipe_ring_write(dev, ubuf, to_write);
+			mutex_unlock(&dev->lock);
+			if (ret > 0)
+				wake_up_interruptible(&dev->read_wq);
+			return ret;
+		}
+
+		/* 3. Buffer đầy hoàn toàn & O_NONBLOCK -> báo thử lại sau */
+		if (filp->f_flags & O_NONBLOCK) {
+			mutex_unlock(&dev->lock);
+			return -EAGAIN;
+		}
+
+		/* 4. Nhả khóa rồi đi ngủ chờ buffer bớt đầy */
+		mutex_unlock(&dev->lock);
+
+		if (wait_event_interruptible(dev->write_wq,
+					     dev->count < dev->capacity))
+			return -ERESTARTSYS;
+	}
+}
+
+static ssize_t sbpipe_write(struct file *filp, const char __user *ubuf,
+			    size_t count, loff_t *ppos)
+{
+	struct sbpipe_dev *dev = filp->private_data;
+
+	if (count == 0)
+		return 0;
+
+	if (count <= SBPIPE_ATOMIC_SIZE && count <= dev->capacity)
+		return sbpipe_write_atomic(filp, dev, ubuf, count);
+
+	return sbpipe_write_normal(filp, dev, ubuf, count);
+}
+
+/* Sẽ bổ sung poll ở Issue #6 */
 static const struct file_operations sbpipe_fops = {
 	.owner   = THIS_MODULE,
 	.open    = sbpipe_open,
 	.release = sbpipe_release,
 	.read    = sbpipe_read,
+	.write   = sbpipe_write,
 };
 
 static int __init sbpipe_init(void)
