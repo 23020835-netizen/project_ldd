@@ -16,8 +16,13 @@ echo "  Kernel: $(uname -r) | CPUs: $(nproc)"
 echo "========================================================"
 
 # 1. Build bản driver cố ý bỏ lock trong thư mục buggy/ và các binary test
+MAKE_CC=""
+if command -v x86_64-linux-gnu-gcc >/dev/null 2>&1; then
+    MAKE_CC="CC=x86_64-linux-gnu-gcc"
+fi
+
 rmmod sbpipe 2>/dev/null || true
-if ! make -C buggy; then
+if ! make -C buggy $MAKE_CC; then
     echo "[FAIL] TC16: Khong bien dich duoc buggy/sbpipe.ko"
     exit 1
 fi

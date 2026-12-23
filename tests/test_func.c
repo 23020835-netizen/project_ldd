@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -132,6 +133,13 @@ static int tc03_read_fifo_and_consume(void)
 	rfd = open(DEV0, O_RDONLY);
 	if (wfd < 0 || rfd < 0)
 		return 0;
+
+	/* Kiểm tra trường hợp biên: read(..., 0) khi rỗng & còn writer phải trả 0 ngay */
+	if (read(rfd, buf, 0) != 0) {
+		close(wfd);
+		close(rfd);
+		return 0;
+	}
 
 	/* Bước 1: Ghi 10 byte rồi đóng writer */
 	if (write(wfd, "ABCDEFGHIJ", 10) != 10) {
@@ -291,7 +299,8 @@ static int tc06_write_partial_fills_remaining(void)
 
 	/* Ghi > 64 byte và > remain -> phải lưu đúng remain byte rồi trả về ngay */
 	n2 = write(wfd, buf, remain + 150);
-	ok = (n2 == (ssize_t)remain);
+	/* Trường hợp biên: write(..., 0) khi buffer đang đầy phải trả 0 ngay */
+	ok = (n2 == (ssize_t)remain && write(wfd, buf, 0) == 0);
 
 out:
 	if (wfd >= 0) close(wfd);
@@ -348,11 +357,10 @@ static int tc07_write_blocks_when_full(void)
 	if (wfd < 0 || rfd < 0)
 		goto out;
 
-	/* Lấp đầy hoàn toàn buffer */
+	/* 7a: Lấp đầy hoàn toàn buffer -> ghi 32 byte phải ngủ chờ */
 	if (write(wfd, fill, g_capacity) != (ssize_t)g_capacity)
 		goto out;
 
-	/* Tạo luồng ghi thêm 32 byte -> buffer đầy nên luồng này sẽ ngủ */
 	arg.wfd = wfd;
 	memset(arg.data, 'Z', 32);
 	arg.len = 32;
@@ -366,7 +374,31 @@ static int tc07_write_blocks_when_full(void)
 	}
 
 	pthread_join(tid, NULL);
-	ok = (arg.ret == 32 && arg.elapsed_ms >= 150);
+	if (arg.ret != 32 || arg.elapsed_ms < 150)
+		goto out;
+
+	/*
+	 * 7b: Buffer còn chỗ nhưng chưa đủ cho gói atomic <= 64B (còn trống 20B, ghi 40B)
+	 *     -> writer phải ngủ chờ đủ 40B rồi mới ghi trọn 1 lần.
+	 */
+	drain_device(DEV0);
+	if (write(wfd, fill, g_capacity - 20) != (ssize_t)(g_capacity - 20))
+		goto out;
+
+	memset(&arg, 0, sizeof(arg));
+	arg.wfd = wfd;
+	memset(arg.data, 'A', 40);
+	arg.len = 40;
+	pthread_create(&tid, NULL, writer_thread_fn, &arg);
+
+	usleep(150000);
+	if (read(rfd, rbuf, 30) != 30) {
+		pthread_join(tid, NULL);
+		goto out;
+	}
+
+	pthread_join(tid, NULL);
+	ok = (arg.ret == 40 && arg.elapsed_ms >= 100);
 
 out:
 	if (wfd >= 0) close(wfd);
@@ -681,8 +713,68 @@ static int tc11_invalid_user_pointer_efault(void)
 	/* Đọc lại bằng con trỏ hợp lệ -> dữ liệu gốc phải còn nguyên vẹn */
 	if (read(rfd, buf, sizeof(buf)) != (ssize_t)strlen(orig))
 		goto out;
+	if (strcmp(buf, orig) != 0)
+		goto out;
 
-	ok = (strcmp(buf, orig) == 0);
+	/*
+	 * 11b: Kiểm tra -EFAULT ở đoạn thứ 2 khi bọc vòng (wrap-around):
+	 * Cấp 2 trang nhớ liền nhau (trang 1 đọc/ghi được, trang 2 PROT_NONE).
+	 * Con trỏ u_partial = page2 - 8 có 8 byte đầu hợp lệ, 8 byte sau lỗi.
+	 * Lặp dịch head/tail qua toàn bộ vòng buffer theo bước 8 byte để chắc chắn
+	 * đi qua đúng điểm bọc vòng (capacity - 8).
+	 */
+	{
+		long pgsz = sysconf(_SC_PAGESIZE);
+		char *mem = mmap(NULL, (size_t)pgsz * 2, PROT_READ | PROT_WRITE,
+				 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (mem == MAP_FAILED)
+			goto out;
+		if (mprotect(mem + pgsz, (size_t)pgsz, PROT_NONE) != 0) {
+			munmap(mem, (size_t)pgsz * 2);
+			goto out;
+		}
+
+		char *u_partial = mem + pgsz - 8;
+		const char *wrap_msg = "WRAP_OK_12345678"; /* 16 byte */
+		char check[16];
+		size_t steps = g_capacity / 8 + 2;
+		size_t s;
+		int wrap_ok = 1;
+
+		memset(u_partial, 'Q', 8);
+
+		for (s = 0; s < steps; s++) {
+			if (write(wfd, wrap_msg, 16) != 16) {
+				wrap_ok = 0;
+				break;
+			}
+			errno = 0;
+			if (read(rfd, u_partial, 16) != -1 || errno != EFAULT) {
+				wrap_ok = 0;
+				break;
+			}
+			errno = 0;
+			if (write(wfd, u_partial, 16) != -1 || errno != EFAULT) {
+				wrap_ok = 0;
+				break;
+			}
+			if (read(rfd, check, 16) != 16 || memcmp(check, wrap_msg, 16) != 0) {
+				wrap_ok = 0;
+				break;
+			}
+			/* Dịch thêm 8 byte để phủ mọi vị trí chia hết cho 8 trên vòng buffer */
+			if (write(wfd, "12345678", 8) != 8 || read(rfd, check, 8) != 8) {
+				wrap_ok = 0;
+				break;
+			}
+		}
+
+		munmap(mem, (size_t)pgsz * 2);
+		if (!wrap_ok)
+			goto out;
+	}
+
+	ok = 1;
 out:
 	if (wfd >= 0) close(wfd);
 	if (rfd >= 0) close(rfd);
@@ -690,9 +782,10 @@ out:
 	return ok;
 }
 
-/* Tham số cho luồng phụ gọi poll() chờ sự kiện POLLIN tối đa 2000ms */
+/* Tham số cho luồng phụ gọi poll() chờ sự kiện (POLLIN hoặc POLLOUT) tối đa 2000ms */
 struct poll_wait_arg {
 	int fd;
+	short events;
 	int ret;
 	short revents;
 	long long elapsed_ms;
@@ -701,7 +794,7 @@ struct poll_wait_arg {
 static void *poll_thread_fn(void *arg)
 {
 	struct poll_wait_arg *a = arg;
-	struct pollfd pfd = { .fd = a->fd, .events = POLLIN };
+	struct pollfd pfd = { .fd = a->fd, .events = a->events };
 	long long t0 = now_ms();
 
 	a->ret = poll(&pfd, 1, 2000);
@@ -711,17 +804,20 @@ static void *poll_thread_fn(void *arg)
 }
 
 /*
- * TC12: Kiểm tra poll() ở 4 trạng thái:
+ * TC12: Kiểm tra poll() đầy đủ 6 tình huống:
  *  - 12a: Buffer rỗng (còn writer) -> chỉ POLLOUT, không POLLIN.
  *  - 12b: Có dữ liệu & còn chỗ trống -> cả POLLIN và POLLOUT.
  *  - 12c: Buffer đầy hẳn -> chỉ POLLIN, không POLLOUT.
- *  - 12d: poll() đang ngủ chờ POLLIN trên buffer rỗng -> được đánh thức ngay khi writer ghi.
+ *  - 12d: poll() đang ngủ chờ POLLIN trên buffer rỗng -> được đánh thức khi writer ghi.
+ *  - 12e: poll() đang ngủ chờ POLLOUT trên buffer đầy -> được đánh thức khi reader đọc.
+ *  - 12f: Buffer rỗng và hết writer -> báo POLLHUP, không báo POLLIN.
  */
 static int tc12_poll_behavior(void)
 {
-	int rwfd, rfd, wfd;
+	int rwfd = -1, rfd = -1, wfd = -1;
 	struct pollfd pfd;
 	char *fill = malloc(g_capacity);
+	char rbuf[64];
 	pthread_t tid;
 	struct poll_wait_arg parg = {0};
 	int ok = 0;
@@ -760,28 +856,55 @@ static int tc12_poll_behavior(void)
 	/* 12d: poll() đang ngủ chờ POLLIN được đánh thức khi writer ghi dữ liệu */
 	wfd = open(DEV0, O_WRONLY);
 	rfd = open(DEV0, O_RDONLY);
-	if (wfd < 0 || rfd < 0) {
-		if (wfd >= 0) close(wfd);
-		if (rfd >= 0) close(rfd);
+	if (wfd < 0 || rfd < 0)
 		goto out;
-	}
+
 	parg.fd = rfd;
+	parg.events = POLLIN;
 	pthread_create(&tid, NULL, poll_thread_fn, &parg);
 	usleep(150000);
 	if (write(wfd, "GO", 2) != 2) {
-		close(wfd);
-		close(rfd);
 		pthread_join(tid, NULL);
 		goto out;
 	}
 	pthread_join(tid, NULL);
-	close(wfd);
-	close(rfd);
+	if (parg.ret != 1 || !(parg.revents & POLLIN) ||
+	    parg.elapsed_ms < 100 || parg.elapsed_ms >= 1500)
+		goto out;
 
-	ok = (parg.ret == 1 && (parg.revents & POLLIN) &&
-	      parg.elapsed_ms >= 100 && parg.elapsed_ms < 1500);
+	/* 12e: poll() đang ngủ chờ POLLOUT khi buffer đầy được đánh thức khi reader đọc */
+	drain_device(DEV0);
+	if (write(wfd, fill, g_capacity) != (ssize_t)g_capacity)
+		goto out;
+
+	memset(&parg, 0, sizeof(parg));
+	parg.fd = wfd;
+	parg.events = POLLOUT;
+	pthread_create(&tid, NULL, poll_thread_fn, &parg);
+	usleep(150000);
+	if (read(rfd, rbuf, 64) != 64) {
+		pthread_join(tid, NULL);
+		goto out;
+	}
+	pthread_join(tid, NULL);
+	if (parg.ret != 1 || !(parg.revents & POLLOUT) ||
+	    parg.elapsed_ms < 100 || parg.elapsed_ms >= 1500)
+		goto out;
+
+	/* 12f: Buffer rỗng và không còn writer -> báo POLLHUP, không báo POLLIN */
+	close(wfd);
+	wfd = -1;
+	drain_device(DEV0);
+	pfd.fd = rfd;
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, 100) != 1 || (pfd.revents & POLLIN) || !(pfd.revents & POLLHUP))
+		goto out;
+
+	ok = 1;
 out:
 	if (rwfd >= 0) close(rwfd);
+	if (wfd >= 0) close(wfd);
+	if (rfd >= 0) close(rfd);
 	drain_device(DEV0);
 	free(fill);
 	return ok;

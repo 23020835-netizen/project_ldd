@@ -15,8 +15,9 @@ project_ldd/
 │   ├── sbpipe.c          # Phiên bản cố ý bỏ mutex lock để kiểm chứng bộ test (TC16)
 │   └── Makefile
 ├── tests/
+│   ├── test_capacity.sh  # Kiểm tra tham số capacity=0, 32 (<64), 128 (TC01b)
 │   ├── test_func.c       # Bộ test chức năng TC01 - TC12 (C + pthreads)
-│   ├── test_stress.c     # Stress test đa luồng TC14 (4 writer + 4 reader, mặc định 60s)
+│   ├── test_stress.c     # Stress test đa luồng TC14 (sbpipe0 4W+4R 32B & sbpipe1 1W+1R 200B)
 │   ├── test_rmmod.sh     # Kiểm tra rmmod khi còn file mở & gỡ sạch (TC13)
 │   └── test_buggy.sh     # Kiểm chứng bộ test phát hiện lỗi trên buggy/sbpipe.ko (TC16)
 ├── run_tests.sh          # Script chạy toàn bộ TC01 - TC16, kiểm tra dmesg & xuất log

@@ -10,16 +10,18 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DEV_PATH     "/dev/sbpipe0"
+#define DEV0_PATH    "/dev/sbpipe0"
+#define DEV1_PATH    "/dev/sbpipe1"
 #define NUM_WRITERS  4
 #define NUM_READERS  4
 #define DEFAULT_SECS 60
 #define PKT_MAGIC    0xA55A1234U
+#define DEV1_CHUNK   200 /* > 64 byte để stress nhánh sbpipe_write_normal() trên /dev/sbpipe1 */
 
 /*
- * Mỗi gói dữ liệu dài đúng 32 byte (<= 64 byte -> driver ghi nguyên tử).
- * 32 byte cũng là ước của 4096 (capacity mặc định), nên mỗi lần read(32)
- * sẽ nhận trọn vẹn đúng 1 gói nếu driver không bị race condition.
+ * Mỗi gói dữ liệu trên /dev/sbpipe0 dài đúng 32 byte (<= 64 byte -> ghi nguyên tử).
+ * Song song đó, 1 luồng ghi + 1 luồng đọc chạy trên /dev/sbpipe1 với lệnh ghi 200 byte (> 64B)
+ * để kiểm tra tính độc lập của 2 thiết bị và nhánh sbpipe_write_normal() dưới tải nặng.
  */
 struct stress_pkt {
 	uint32_t magic;      /* Dấu nhận diện đầu gói (0xA55A1234) */
@@ -50,6 +52,11 @@ static uint64_t calc_payload(uint32_t wid, uint64_t seq)
 static uint64_t calc_checksum(const struct stress_pkt *p)
 {
 	return ((uint64_t)p->magic << 32) ^ p->writer_id ^ p->seq ^ p->payload ^ 0x55AA55AA55AA55AAULL;
+}
+
+static uint8_t dev1_byte_at(uint64_t pos)
+{
+	return (uint8_t)((pos * 131ULL + 17ULL) & 0xFFU);
 }
 
 static int bitmap_init(struct seq_bitmap *bm, size_t init_bytes)
@@ -124,11 +131,17 @@ struct reader_arg {
 	uint64_t read_errors;
 };
 
+struct dev1_arg {
+	int fd;
+	uint64_t bytes;
+	uint64_t errors;
+};
+
 static void *writer_fn(void *arg)
 {
 	struct writer_arg *w = arg;
 	struct stress_pkt pkt;
-	int fd = open(DEV_PATH, O_WRONLY);
+	int fd = open(DEV0_PATH, O_WRONLY);
 	uint64_t seq = 0;
 
 	if (fd < 0) {
@@ -165,7 +178,7 @@ static void *reader_fn(void *arg)
 {
 	struct reader_arg *r = arg;
 	struct stress_pkt pkt;
-	int fd = open(DEV_PATH, O_RDONLY);
+	int fd = open(DEV0_PATH, O_RDONLY);
 
 	if (fd < 0) {
 		r->read_errors++;
@@ -210,6 +223,68 @@ static void *reader_fn(void *arg)
 	return NULL;
 }
 
+/* Luồng ghi > 64 byte (200B/lần) chạy song song trên /dev/sbpipe1 */
+static void *dev1_writer_fn(void *arg)
+{
+	struct dev1_arg *a = arg;
+	uint8_t buf[DEV1_CHUNK];
+	uint64_t pos = 0;
+
+	while (!g_stop) {
+		size_t i;
+		ssize_t n;
+
+		for (i = 0; i < DEV1_CHUNK; i++)
+			buf[i] = dev1_byte_at(pos + i);
+
+		n = write(a->fd, buf, DEV1_CHUNK);
+		if (n > 0) {
+			pos += (uint64_t)n;
+		} else if (n < 0 && errno == EINTR) {
+			continue;
+		} else {
+			a->errors++;
+			break;
+		}
+	}
+
+	a->bytes = pos;
+	close(a->fd);
+	return NULL;
+}
+
+/* Luồng đọc kiểm chứng từng byte trên /dev/sbpipe1 */
+static void *dev1_reader_fn(void *arg)
+{
+	struct dev1_arg *a = arg;
+	uint8_t buf[128];
+	uint64_t pos = 0;
+
+	while (1) {
+		ssize_t n = read(a->fd, buf, sizeof(buf));
+		ssize_t i;
+
+		if (n == 0)
+			break;
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			a->errors++;
+			break;
+		}
+
+		for (i = 0; i < n; i++) {
+			if (buf[i] != dev1_byte_at(pos + (uint64_t)i))
+				a->errors++;
+		}
+		pos += (uint64_t)n;
+	}
+
+	a->bytes = pos;
+	close(a->fd);
+	return NULL;
+}
+
 static void drain_device(const char *path)
 {
 	char tmp[256];
@@ -228,8 +303,10 @@ int main(int argc, char **argv)
 	int keeper_wfd;
 	pthread_t wtids[NUM_WRITERS];
 	pthread_t rtids[NUM_READERS];
+	pthread_t d1_wtid, d1_rtid;
 	struct writer_arg wargs[NUM_WRITERS] = {0};
 	struct reader_arg rargs[NUM_READERS] = {0};
+	struct dev1_arg d1_w = {0}, d1_r = {0};
 	uint64_t total_written = 0, total_read = 0;
 	uint64_t write_errors = 0, read_errors = 0;
 	uint64_t corrupt_errors = 0, short_read_errors = 0;
@@ -249,9 +326,10 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	drain_device(DEV_PATH);
+	drain_device(DEV0_PATH);
+	drain_device(DEV1_PATH);
 
-	/* Khởi tạo bitmap (mặc định 128 KB = theo dõi được ~1 triệu gói/writer, tự mở rộng) */
+	/* Khởi tạo bitmap (mặc định 128 KB = theo dõi ~1 triệu gói/writer, tự mở rộng) */
 	for (i = 0; i < NUM_WRITERS; i++) {
 		if (bitmap_init(&g_bitmaps[i], 128 * 1024) < 0) {
 			fprintf(stderr, "Failed to allocate bitmap\n");
@@ -260,17 +338,19 @@ int main(int argc, char **argv)
 	}
 
 	/*
-	 * Giữ sẵn 1 fd ghi trong luồng chính trước khi tạo các reader,
-	 * để reader không bị gặp EOF sớm trước khi các luồng writer kịp open().
+	 * Giữ sẵn 1 fd ghi trên sbpipe0 và mở sẵn cặp fd trên sbpipe1 trước khi tạo thread
+	 * để các luồng reader không gặp EOF sớm lúc khởi động.
 	 */
-	keeper_wfd = open(DEV_PATH, O_WRONLY);
-	if (keeper_wfd < 0) {
-		perror("open keeper_wfd");
+	keeper_wfd = open(DEV0_PATH, O_WRONLY);
+	d1_w.fd = open(DEV1_PATH, O_WRONLY);
+	d1_r.fd = open(DEV1_PATH, O_RDONLY);
+	if (keeper_wfd < 0 || d1_w.fd < 0 || d1_r.fd < 0) {
+		perror("open stress fds");
 		return 1;
 	}
 
-	printf("=== TC14: Stress Test (%d writers + %d readers, %d seconds, pkt=%zuB) ===\n",
-	       NUM_WRITERS, NUM_READERS, duration, sizeof(struct stress_pkt));
+	printf("=== TC14: Stress Test (sbpipe0: %dW+%dR pkt=32B; sbpipe1: 1W+1R chunk=%dB; %d s) ===\n",
+	       NUM_WRITERS, NUM_READERS, DEV1_CHUNK, duration);
 	fflush(stdout);
 
 	for (i = 0; i < NUM_READERS; i++) {
@@ -281,6 +361,8 @@ int main(int argc, char **argv)
 		wargs[i].id = i;
 		pthread_create(&wtids[i], NULL, writer_fn, &wargs[i]);
 	}
+	pthread_create(&d1_rtid, NULL, dev1_reader_fn, &d1_r);
+	pthread_create(&d1_wtid, NULL, dev1_writer_fn, &d1_w);
 
 	/* Chạy đúng duration giây và in tiến độ mỗi 10 giây */
 	for (elapsed = 0; elapsed < duration; elapsed++) {
@@ -295,13 +377,15 @@ int main(int argc, char **argv)
 	g_stop = 1;
 	for (i = 0; i < NUM_WRITERS; i++)
 		pthread_join(wtids[i], NULL);
-
 	close(keeper_wfd);
 
 	for (i = 0; i < NUM_READERS; i++)
 		pthread_join(rtids[i], NULL);
 
-	/* Tổng hợp số liệu và kiểm tra từng bit của mỗi writer (tìm gói bị mất / thừa) */
+	pthread_join(d1_wtid, NULL);
+	pthread_join(d1_rtid, NULL);
+
+	/* Tổng hợp số liệu trên sbpipe0 và kiểm tra từng bit của mỗi writer */
 	for (i = 0; i < NUM_WRITERS; i++) {
 		uint64_t seq;
 
@@ -332,19 +416,23 @@ int main(int argc, char **argv)
 	for (i = 0; i < NUM_WRITERS; i++)
 		bitmap_destroy(&g_bitmaps[i]);
 
-	printf("  Written: %llu packets (%llu bytes)\n",
+	printf("  [sbpipe0 4W+4R 32B ] Written: %llu packets (%llu bytes)\n",
 	       (unsigned long long)total_written,
 	       (unsigned long long)(total_written * sizeof(struct stress_pkt)));
-	printf("  Read   : %llu packets (%llu bytes)\n",
+	printf("  [sbpipe0 4W+4R 32B ] Read   : %llu packets (%llu bytes)\n",
 	       (unsigned long long)total_read,
 	       (unsigned long long)(total_read * sizeof(struct stress_pkt)));
-	printf("  Errors : corrupt=%llu, short_read=%llu, duplicate=%llu, missing=%llu, write_err=%llu, read_err=%llu\n",
+	printf("  [sbpipe0 Errors    ] corrupt=%llu, short_read=%llu, duplicate=%llu, missing=%llu, write_err=%llu, read_err=%llu\n",
 	       (unsigned long long)corrupt_errors,
 	       (unsigned long long)short_read_errors,
 	       (unsigned long long)dup_errors,
 	       (unsigned long long)missing_errors,
 	       (unsigned long long)write_errors,
 	       (unsigned long long)read_errors);
+	printf("  [sbpipe1 1W+1R 200B] Written: %llu bytes | Read: %llu bytes | Errors: %llu\n",
+	       (unsigned long long)d1_w.bytes,
+	       (unsigned long long)d1_r.bytes,
+	       (unsigned long long)(d1_w.errors + d1_r.errors));
 
 	if (total_written > 0 &&
 	    total_written == total_read &&
@@ -353,8 +441,12 @@ int main(int argc, char **argv)
 	    dup_errors == 0 &&
 	    missing_errors == 0 &&
 	    write_errors == 0 &&
-	    read_errors == 0) {
-		printf("[PASS] TC14: Stress test 4 writers + 4 readers (%d s) khong mat/trung/tron du lieu\n",
+	    read_errors == 0 &&
+	    d1_w.bytes > 0 &&
+	    d1_w.bytes == d1_r.bytes &&
+	    d1_w.errors == 0 &&
+	    d1_r.errors == 0) {
+		printf("[PASS] TC14: Stress test sbpipe0 (4W+4R, 32B) & sbpipe1 (1W+1R, 200B) (%d s) khong loi\n",
 		       duration);
 		return 0;
 	}

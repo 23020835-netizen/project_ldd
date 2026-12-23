@@ -218,7 +218,7 @@ static ssize_t sbpipe_write(struct file *filp, const char __user *ubuf,
 	if (count == 0)
 		return 0;
 
-	if (count <= SBPIPE_ATOMIC_SIZE && count <= dev->capacity)
+	if (count <= SBPIPE_ATOMIC_SIZE)
 		return sbpipe_write_atomic(filp, dev, ubuf, count);
 
 	return sbpipe_write_normal(filp, dev, ubuf, count);
@@ -257,7 +257,7 @@ static int __init sbpipe_init(void)
 	struct device *dev;
 	int ret, i;
 
-	if (capacity == 0)
+	if (capacity < SBPIPE_ATOMIC_SIZE)
 		return -EINVAL;
 
 	ret = alloc_chrdev_region(&base_devt, 0, NUM_DEVICES, DEVICE_NAME);
