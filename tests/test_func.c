@@ -389,13 +389,14 @@ out:
 
 struct atomic_writer_arg {
 	int id; /* Mã số writer: 0..3 */
+	int fd; /* fd ghi đã mở sẵn ở luồng chính (tránh race EOF sớm) */
 	int ok; /* 1 nếu ghi trọn vẹn 1000 gói */
 };
 
 static void *atomic_writer_fn(void *arg)
 {
 	struct atomic_writer_arg *a = arg;
-	int fd = open(DEV0, O_WRONLY);
+	int fd = a->fd;
 	uint8_t msg[ATOMIC_LEN];
 	int i;
 
@@ -435,16 +436,25 @@ static int tc08_atomic_write_64b(void)
 	memset(seen, 0, sizeof(seen));
 	drain_device(DEV0);
 
-	/* Mở reader trước khi chạy 4 writer */
+	/* Mở sẵn reader và cả 4 writer fd TRƯỚC khi chạy thread để writers == 4 ngay từ đầu */
 	rfd = open(DEV0, O_RDONLY);
 	if (rfd < 0)
 		return 0;
 
 	for (i = 0; i < ATOMIC_WRITERS; i++) {
 		args[i].id = i;
+		args[i].fd = open(DEV0, O_WRONLY);
 		args[i].ok = 0;
-		pthread_create(&tids[i], NULL, atomic_writer_fn, &args[i]);
+		if (args[i].fd < 0) {
+			while (--i >= 0)
+				close(args[i].fd);
+			close(rfd);
+			return 0;
+		}
 	}
+
+	for (i = 0; i < ATOMIC_WRITERS; i++)
+		pthread_create(&tids[i], NULL, atomic_writer_fn, &args[i]);
 
 	/* Đọc lần lượt từng gói 64 byte cho đến khi hết dữ liệu (EOF) */
 	while (1) {
@@ -472,27 +482,29 @@ static int tc08_atomic_write_64b(void)
 			break;
 		}
 
-		/* Kiểm tra tính nguyên vẹn của frame 64 byte */
-		int wid = frame[1];
-		int seq = frame[2] | (frame[3] << 8);
-		uint8_t expected_fill = (uint8_t)((wid * 53 + seq) & 0xFF);
+		/* Kiểm tra tính nguyên vẹn của frame 64 byte (nếu lỗi vẫn đọc cạn tới EOF để writer không bị chặn) */
+		if (ok) {
+			int wid = frame[1];
+			int seq = frame[2] | (frame[3] << 8);
+			uint8_t expected_fill = (uint8_t)((wid * 53 + seq) & 0xFF);
 
-		if (frame[0] != 0x5A || wid >= ATOMIC_WRITERS || seq >= ATOMIC_MSGS) {
-			ok = 0;
-			break;
-		}
-		for (i = 4; i < ATOMIC_LEN; i++) {
-			if (frame[i] != expected_fill) {
-				ok = 0; /* Dữ liệu bị trộn lẫn với writer khác */
-				break;
+			if (frame[0] != 0x5A || wid >= ATOMIC_WRITERS || seq >= ATOMIC_MSGS) {
+				ok = 0;
+			} else {
+				for (i = 4; i < ATOMIC_LEN; i++) {
+					if (frame[i] != expected_fill) {
+						ok = 0; /* Dữ liệu bị trộn lẫn với writer khác */
+						break;
+					}
+				}
+				if (ok && seen[wid][seq])
+					ok = 0; /* Bị đọc trùng gói */
+				if (ok) {
+					seen[wid][seq] = 1;
+					total++;
+				}
 			}
 		}
-		if (!ok || seen[wid][seq]) {
-			ok = 0; /* Bị đọc trùng gói */
-			break;
-		}
-		seen[wid][seq] = 1;
-		total++;
 	}
 
 	for (i = 0; i < ATOMIC_WRITERS; i++) {
@@ -777,6 +789,7 @@ out:
 
 int main(void)
 {
+	setvbuf(stdout, NULL, _IONBF, 0);
 	g_capacity = read_module_capacity();
 	printf("=== sbpipe Functional Tests (capacity=%zu) ===\n", g_capacity);
 

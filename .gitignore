@@ -12,4 +12,3 @@ modules.order
 Module.symvers
 tests/test_func
 tests/test_stress
-*.log

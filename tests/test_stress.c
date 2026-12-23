@@ -236,6 +236,8 @@ int main(int argc, char **argv)
 	uint64_t dup_errors = 0, missing_errors = 0;
 	int i, elapsed;
 
+	setvbuf(stdout, NULL, _IONBF, 0);
+
 	if (argc >= 2) {
 		duration = atoi(argv[1]);
 		if (duration <= 0)

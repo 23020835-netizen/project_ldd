@@ -14,7 +14,6 @@
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-#include <linux/version.h>
 #include <linux/wait.h>
 
 #define DEVICE_NAME        "sbpipe"
@@ -61,7 +60,10 @@ static ssize_t sbpipe_ring_read(struct sbpipe_dev *dev,
 		return -EFAULT;
 
 	dev->head = (dev->head + len) % dev->capacity;
-	dev->count -= len;
+	if (dev->count >= len)
+		dev->count -= len;
+	else
+		dev->count = 0;
 	return (ssize_t)len;
 }
 
@@ -83,7 +85,10 @@ static ssize_t sbpipe_ring_write(struct sbpipe_dev *dev,
 		return -EFAULT;
 
 	dev->tail = (dev->tail + len) % dev->capacity;
-	dev->count += len;
+	if (dev->count + len <= dev->capacity)
+		dev->count += len;
+	else
+		dev->count = dev->capacity;
 	return (ssize_t)len;
 }
 
@@ -259,11 +264,7 @@ static int __init sbpipe_init(void)
 	if (ret < 0)
 		return ret;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)
 	sbclass = class_create(DEVICE_NAME);
-#else
-	sbclass = class_create(THIS_MODULE, DEVICE_NAME);
-#endif
 	if (IS_ERR(sbclass)) {
 		ret = PTR_ERR(sbclass);
 		goto err_region;
