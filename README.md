@@ -36,9 +36,10 @@ sudo apt install -y build-essential linux-headers-$(uname -r)
 
 ## 1. Chạy toàn bộ bộ kiểm thử tự động (TC01 – TC16)
 
-Cấp quyền thực thi cho các script (chỉ cần chạy 1 lần) rồi chạy `run_tests.sh`:
+Di chuyển vào thư mục gốc của repository (`project_ldd`), cấp quyền thực thi cho các script (chỉ cần chạy 1 lần) rồi chạy `run_tests.sh`:
 
 ```bash
+cd project_ldd
 chmod +x run_tests.sh tests/*.sh
 
 # Chạy đầy đủ theo yêu cầu đề bài (stress test 60 giây)
