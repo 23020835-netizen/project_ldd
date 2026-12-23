@@ -1,10 +1,11 @@
 #!/bin/bash
 # Script chạy toàn bộ bộ test sbpipe (TC01-TC16):
 #   - Biên dịch sbpipe.ko (bản chuẩn), buggy/sbpipe.ko (bản cố ý bỏ lock), và các binary test
-#   - Nạp bản chuẩn -> chạy TC01-TC12, TC14 (stress >= 60s), TC13 (rmmod & gỡ sạch)
+#   - Chạy TC01b (test tham số capacity: 0 -> EINVAL, 32 -> EINVAL, 128 -> 128B)
+#   - Nạp bản chuẩn -> chạy TC01-TC12, TC14 (stress >= 60s cả sbpipe0 & sbpipe1), TC13 (rmmod)
 #   - Kiểm tra TC15 (dmesg sạch không oops/BUG/WARNING, lưu dmesg_last_run.log)
 #   - Nạp bản buggy -> chạy TC16 (xác nhận bộ test bắt được lỗi thật) -> gỡ sạch
-# Trả về mã thoát 0 khi và chỉ khi tất cả TC01-TC16 đều đạt.
+# Trả về mã thoát 0 khi và chỉ khi tất cả đều đạt.
 #
 # Cách dùng:
 #   sudo ./run_tests.sh        # Chạy đầy đủ (stress test 60 giây)
@@ -30,6 +31,12 @@ exec > >(tee "$TEST_LOG") 2>&1
 
 CPUS="$(nproc)"
 
+# Dùng đúng compiler của kernel (nếu có) để tránh cảnh báo Kbuild compiler differs
+MAKE_CC=""
+if command -v x86_64-linux-gnu-gcc >/dev/null 2>&1; then
+    MAKE_CC="CC=x86_64-linux-gnu-gcc"
+fi
+
 echo "========================================================"
 echo "  sbpipe Full Test Suite (TC01 - TC16)"
 echo "  Date       : $(date)"
@@ -45,12 +52,12 @@ fi
 # 1. Biên dịch driver bản chuẩn, bản buggy và các chương trình test C
 echo ""
 echo "--- [Step 1] Building driver & tests ---"
-if ! make clean >/dev/null || ! make; then
+if ! make clean >/dev/null || ! make $MAKE_CC; then
     echo "[FAIL] Bien dich module sbpipe.ko that bai!"
     exit 1
 fi
 
-if ! make -C buggy clean >/dev/null || ! make -C buggy; then
+if ! make -C buggy clean >/dev/null || ! make -C buggy $MAKE_CC; then
     echo "[FAIL] Bien dich module buggy/sbpipe.ko that bai!"
     exit 1
 fi
@@ -65,14 +72,18 @@ if ! gcc -Wall -Wextra -O2 -pthread tests/test_stress.c -o tests/test_stress; th
     exit 1
 fi
 
-chmod +x tests/test_func tests/test_stress tests/test_rmmod.sh tests/test_buggy.sh
+chmod +x tests/test_func tests/test_stress tests/test_capacity.sh tests/test_rmmod.sh tests/test_buggy.sh
 
-# 2. Dọn module cũ (nếu đang nạp), xóa dmesg cũ và nạp bản chuẩn sbpipe.ko
+# 2. Xóa dmesg cũ, chạy TC01b (kiểm tra tham số capacity=0, 32, 128) rồi nạp bản chuẩn
 rmmod sbpipe 2>/dev/null || true
 dmesg -C
 
 echo ""
-echo "--- [Step 2] Loading clean sbpipe.ko ---"
+echo "--- [Step 2] Running TC01b (capacity module parameter) & Loading clean sbpipe.ko ---"
+if ! ./tests/test_capacity.sh; then
+    OVERALL_FAIL=1
+fi
+
 if ! insmod ./sbpipe.ko; then
     echo "[FAIL] Khong nap duoc ./sbpipe.ko"
     dmesg > "$DMESG_LOG"
@@ -86,7 +97,7 @@ if ! ./tests/test_func; then
     OVERALL_FAIL=1
 fi
 
-# 4. Chạy TC14 (Stress test 4 writers + 4 readers)
+# 4. Chạy TC14 (Stress test sbpipe0 4W+4R 32B + sbpipe1 1W+1R 200B)
 echo ""
 echo "--- [Step 4] Running TC14 (Multi-threaded Stress Test) ---"
 if ! ./tests/test_stress "$STRESS_SECS"; then

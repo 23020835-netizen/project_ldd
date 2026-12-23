@@ -1,6 +1,6 @@
 ========================================================
   sbpipe Full Test Suite (TC01 - TC16)
-  Date       : Wed Dec 23 02:09:39 AM UTC 2026
+  Date       : Wed Dec 23 05:38:40 AM UTC 2026
   Kernel     : 7.0.0-56-generic
   CPUs       : 3
   Stress time: 60s
@@ -10,9 +10,6 @@
 make -C /lib/modules/7.0.0-56-generic/build M=/home/nenong/project_ldd modules
 make[1]: Entering directory '/usr/src/linux-headers-7.0.0-56-generic'
 make[2]: Entering directory '/home/nenong/project_ldd'
-warning: the compiler differs from the one used to build the kernel
-  The kernel was built by: x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
-  You are using:           gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 warning: pahole version differs from the one used to build the kernel
   The kernel was built with: 131
   You are using:             0
@@ -29,9 +26,6 @@ make: Entering directory '/home/nenong/project_ldd/buggy'
 make -C /lib/modules/7.0.0-56-generic/build M=/home/nenong/project_ldd/buggy modules
 make[1]: Entering directory '/usr/src/linux-headers-7.0.0-56-generic'
 make[2]: Entering directory '/home/nenong/project_ldd/buggy'
-warning: the compiler differs from the one used to build the kernel
-  The kernel was built by: x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
-  You are using:           gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 warning: pahole version differs from the one used to build the kernel
   The kernel was built with: 131
   You are using:             0
@@ -46,7 +40,8 @@ make[2]: Leaving directory '/home/nenong/project_ldd/buggy'
 make[1]: Leaving directory '/usr/src/linux-headers-7.0.0-56-generic'
 make: Leaving directory '/home/nenong/project_ldd/buggy'
 
---- [Step 2] Loading clean sbpipe.ko ---
+--- [Step 2] Running TC01b (capacity module parameter) & Loading clean sbpipe.ko ---
+[PASS] TC01b: Tham so capacity (0 va 32 -> EINVAL; 128 -> dung luong thuc te dung 128B)
 
 --- [Step 3] Running TC01 - TC12 (Functional Tests) ---
 === sbpipe Functional Tests (capacity=4096) ===
@@ -65,17 +60,18 @@ make: Leaving directory '/home/nenong/project_ldd/buggy'
 === Summary: 12 passed, 0 failed ===
 
 --- [Step 4] Running TC14 (Multi-threaded Stress Test) ---
-=== TC14: Stress Test (4 writers + 4 readers, 60 seconds, pkt=32B) ===
+=== TC14: Stress Test (sbpipe0: 4W+4R pkt=32B; sbpipe1: 1W+1R chunk=200B; 60 s) ===
   ... elapsed 10/60 s
   ... elapsed 20/60 s
   ... elapsed 30/60 s
   ... elapsed 40/60 s
   ... elapsed 50/60 s
   ... elapsed 60/60 s
-  Written: 5896887 packets (188700384 bytes)
-  Read   : 5896887 packets (188700384 bytes)
-  Errors : corrupt=0, short_read=0, duplicate=0, missing=0, write_err=0, read_err=0
-[PASS] TC14: Stress test 4 writers + 4 readers (60 s) khong mat/trung/tron du lieu
+  [sbpipe0 4W+4R 32B ] Written: 6519114 packets (208611648 bytes)
+  [sbpipe0 4W+4R 32B ] Read   : 6519114 packets (208611648 bytes)
+  [sbpipe0 Errors    ] corrupt=0, short_read=0, duplicate=0, missing=0, write_err=0, read_err=0
+  [sbpipe1 1W+1R 200B] Written: 97755688 bytes | Read: 97755688 bytes | Errors: 0
+[PASS] TC14: Stress test sbpipe0 (4W+4R, 32B) & sbpipe1 (1W+1R, 200B) (60 s) khong loi
 
 --- [Step 5] Running TC13 (rmmod Test) ---
 [PASS] TC13: rmmod bi tu choi khi con file mo va go sach sau khi dong het
@@ -92,9 +88,6 @@ make: Entering directory '/home/nenong/project_ldd/buggy'
 make -C /lib/modules/7.0.0-56-generic/build M=/home/nenong/project_ldd/buggy modules
 make[1]: Entering directory '/usr/src/linux-headers-7.0.0-56-generic'
 make[2]: Entering directory '/home/nenong/project_ldd/buggy'
-warning: the compiler differs from the one used to build the kernel
-  The kernel was built by: x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
-  You are using:           gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 warning: pahole version differs from the one used to build the kernel
   The kernel was built with: 131
   You are using:             0
@@ -119,11 +112,12 @@ make: Leaving directory '/home/nenong/project_ldd/buggy'
 === Summary: 10 passed, 2 failed ===
 
 --- Chay test_stress (10s) tren buggy/sbpipe.ko (ky vong TC14 that bai) ---
-=== TC14: Stress Test (4 writers + 4 readers, 10 seconds, pkt=32B) ===
+=== TC14: Stress Test (sbpipe0: 4W+4R pkt=32B; sbpipe1: 1W+1R chunk=200B; 10 s) ===
   ... elapsed 10/10 s
-  Written: 595716 packets (19062912 bytes)
-  Read   : 583317 packets (18666144 bytes)
-  Errors : corrupt=109, short_read=0, duplicate=30194, missing=42593, write_err=0, read_err=0
+  [sbpipe0 4W+4R 32B ] Written: 1647547 packets (52721504 bytes)
+  [sbpipe0 4W+4R 32B ] Read   : 1589423 packets (50861536 bytes)
+  [sbpipe0 Errors    ] corrupt=140, short_read=0, duplicate=420366, missing=478490, write_err=0, read_err=0
+  [sbpipe1 1W+1R 200B] Written: 35430032 bytes | Read: 35431480 bytes | Errors: 0
 [FAIL] TC14: Phat hien loi tinh dung dan du lieu trong stress test
 
 [PASS] TC16: Bo test da phat hien duoc loi dong thoi tren buggy/sbpipe.ko!

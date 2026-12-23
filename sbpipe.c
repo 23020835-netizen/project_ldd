@@ -64,7 +64,7 @@ static ssize_t sbpipe_ring_read(struct sbpipe_dev *dev,
 
 	/* Copy thành công 100% mới dịch head và xóa dữ liệu khỏi buffer */
 	dev->head = (dev->head + len) % dev->capacity;
-	dev->count -= len;
+	WRITE_ONCE(dev->count, dev->count - len);
 	return (ssize_t)len;
 }
 
@@ -93,7 +93,7 @@ static ssize_t sbpipe_ring_write(struct sbpipe_dev *dev,
 
 	/* Copy thành công 100% mới cập nhật tail và tăng count */
 	dev->tail = (dev->tail + len) % dev->capacity;
-	dev->count += len;
+	WRITE_ONCE(dev->count, dev->count + len);
 	return (ssize_t)len;
 }
 
@@ -108,7 +108,7 @@ static int sbpipe_open(struct inode *inode, struct file *filp)
 	/* Nếu mở có quyền ghi (O_WRONLY/O_RDWR) thì tăng số writer */
 	if (filp->f_mode & FMODE_WRITE) {
 		mutex_lock(&dev->lock);
-		dev->writers++;
+		WRITE_ONCE(dev->writers, dev->writers + 1);
 		mutex_unlock(&dev->lock);
 	}
 
@@ -119,14 +119,19 @@ static int sbpipe_open(struct inode *inode, struct file *filp)
 static int sbpipe_release(struct inode *inode, struct file *filp)
 {
 	struct sbpipe_dev *dev = filp->private_data;
+	bool wake_readers = false;
 
 	if (filp->f_mode & FMODE_WRITE) {
 		mutex_lock(&dev->lock);
 		if (dev->writers > 0)
-			dev->writers--;
+			WRITE_ONCE(dev->writers, dev->writers - 1);
 		if (dev->writers == 0)
-			wake_up_interruptible(&dev->read_wq); // Hết writer thì gọi các reader dậy
+			wake_readers = true;
 		mutex_unlock(&dev->lock);
+
+		/* Đánh thức các reader đang ngủ sau khi đã nhả mutex */
+		if (wake_readers)
+			wake_up_interruptible(&dev->read_wq);
 	}
 
 	return 0;
@@ -173,7 +178,8 @@ static ssize_t sbpipe_read(struct file *filp, char __user *ubuf,
 		mutex_unlock(&dev->lock);
 
 		if (wait_event_interruptible(dev->read_wq,
-					     dev->count > 0 || dev->writers == 0))
+					     READ_ONCE(dev->count) > 0 ||
+					     READ_ONCE(dev->writers) == 0))
 			return -ERESTARTSYS; /* Đang ngủ mà bị signal -> báo mã lỗi */
 	}
 }
@@ -213,7 +219,7 @@ static ssize_t sbpipe_write_atomic(struct file *filp, struct sbpipe_dev *dev,
 		mutex_unlock(&dev->lock);
 
 		if (wait_event_interruptible(dev->write_wq,
-					     dev->capacity - dev->count >= count))
+					     dev->capacity - READ_ONCE(dev->count) >= count))
 			return -ERESTARTSYS;
 	}
 }
@@ -254,7 +260,7 @@ static ssize_t sbpipe_write_normal(struct file *filp, struct sbpipe_dev *dev,
 		mutex_unlock(&dev->lock);
 
 		if (wait_event_interruptible(dev->write_wq,
-					     dev->count < dev->capacity))
+					     READ_ONCE(dev->count) < dev->capacity))
 			return -ERESTARTSYS;
 	}
 }
@@ -267,7 +273,7 @@ static ssize_t sbpipe_write(struct file *filp, const char __user *ubuf,
 	if (count == 0)
 		return 0;
 
-	if (count <= SBPIPE_ATOMIC_SIZE && count <= dev->capacity)
+	if (count <= SBPIPE_ATOMIC_SIZE)
 		return sbpipe_write_atomic(filp, dev, ubuf, count);
 
 	return sbpipe_write_normal(filp, dev, ubuf, count);
@@ -310,8 +316,11 @@ static int __init sbpipe_init(void)
 	struct device *dev;
 	int ret, i;
 
-	if (capacity == 0)
+	if (capacity < SBPIPE_ATOMIC_SIZE) {
+		pr_err("sbpipe: capacity (%u) must be >= %u\n",
+		       capacity, SBPIPE_ATOMIC_SIZE);
 		return -EINVAL;
+	}
 
 	ret = alloc_chrdev_region(&base_devt, 0, NUM_DEVICES, DEVICE_NAME);
 	if (ret < 0)

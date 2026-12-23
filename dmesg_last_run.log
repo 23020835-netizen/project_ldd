@@ -1,2 +1,7 @@
-[18820.399126] sbpipe: registered 2 independent devices (major=239, minor=0..1, capacity=4096)
-[18884.458918] sbpipe: unloaded
+[31353.928405] sbpipe: capacity (0) must be >= 64
+[31354.163772] sbpipe: capacity (32) must be >= 64
+[31354.362935] sbpipe: registered 2 independent devices (major=239, minor=0..1, capacity=128)
+[31355.099448] sbpipe: unloaded
+[31355.373858] sbpipe: registered 2 independent devices (major=239, minor=0..1, capacity=4096)
+[31355.414657] workqueue: do_free_init hogged CPU for >10000us 7 times, consider switching to WQ_UNBOUND
+[31420.262506] sbpipe: unloaded
