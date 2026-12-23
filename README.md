@@ -48,12 +48,15 @@ echo "Exit code: $?"
 
 *(Có thể truyền số giây nhỏ hơn khi test nhanh, ví dụ `sudo ./run_tests.sh 10`.)*
 
+> **Lưu ý:** Khi chạy `sudo ./run_tests.sh 60` trên máy ảo (VirtualBox/VMware), tránh tạm dừng (pause) máy ảo hoặc để máy host sleep trong lúc stress test 60 giây để không kích hoạt cảnh báo `watchdog: soft lockup` trong `dmesg`.
+
 Script `run_tests.sh` sẽ tự động:
 1. Biên dịch `sbpipe.ko`, `buggy/sbpipe.ko`, `tests/test_func` và `tests/test_stress`.
-2. Nạp bản chuẩn `sbpipe.ko` và chạy **TC01–TC12** (`test_func`), **TC14** (`test_stress 60s`), **TC13** (`test_rmmod.sh`).
-3. Kiểm tra **TC15**: lưu toàn bộ `dmesg` của lần chạy bản chuẩn ra `dmesg_last_run.log` và xác nhận không có `oops`, `BUG` hay `WARNING`.
-4. Chạy **TC16** (`tests/test_buggy.sh`): nạp `buggy/sbpipe.ko` (bỏ mutex lock), chạy test xác nhận phát hiện được lỗi đồng thời thật rồi gỡ sạch module.
-5. Tự động lưu toàn bộ log màn hình ra `test_last_run.log` và trả về **mã thoát `0`** khi tất cả TC01–TC16 đều đạt.
+2. Chạy **TC01b** (`tests/test_capacity.sh`: kiểm tra `capacity=0`, `32` trả `-EINVAL` và `capacity=128` hoạt động đúng 128 byte).
+3. Nạp bản chuẩn `sbpipe.ko` và chạy **TC01–TC12** (`test_func`), **TC14** (`test_stress 60s` trên cả `sbpipe0` và `sbpipe1`), **TC13** (`test_rmmod.sh`).
+4. Kiểm tra **TC15**: lưu toàn bộ `dmesg` của lần chạy bản chuẩn ra `dmesg_last_run.log` và xác nhận không có `oops`, `BUG` hay `WARNING`.
+5. Chạy **TC16** (`tests/test_buggy.sh`): nạp `buggy/sbpipe.ko` (bỏ mutex lock), chạy test xác nhận phát hiện được lỗi đồng thời thật rồi gỡ sạch module.
+6. Tự động lưu toàn bộ log màn hình ra `test_last_run.log` và trả về **mã thoát `0`** khi tất cả 17 bài kiểm thử (TC01b, TC01–TC16) đều đạt.
 
 ## 2. Chạy riêng từng phần kiểm thử (tùy chọn)
 
@@ -63,9 +66,10 @@ gcc -Wall -Wextra -O2 -pthread tests/test_func.c -o tests/test_func
 gcc -Wall -Wextra -O2 -pthread tests/test_stress.c -o tests/test_stress
 
 # Chạy trên bản driver chuẩn
+sudo ./tests/test_capacity.sh   # TC01b (kiểm tra tham số capacity=0, 32, 128)
 sudo insmod sbpipe.ko
 sudo ./tests/test_func          # TC01 - TC12
-sudo ./tests/test_stress 60     # TC14 (4 writers + 4 readers, 60s)
+sudo ./tests/test_stress 60     # TC14 (sbpipe0 4W+4R 32B & sbpipe1 1W+1R 200B, 60s)
 sudo ./tests/test_rmmod.sh      # TC13 (kiểm tra rmmod & gỡ module)
 
 # Chạy kiểm chứng bản cố ý bỏ lock (TC16)
