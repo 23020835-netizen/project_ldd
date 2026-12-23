@@ -329,9 +329,9 @@ int main(int argc, char **argv)
 	drain_device(DEV0_PATH);
 	drain_device(DEV1_PATH);
 
-	/* Khởi tạo bitmap (mặc định 128 KB = theo dõi ~1 triệu gói/writer, tự mở rộng) */
+	/* Khởi tạo sẵn bitmap 4 MB/writer (~33,5 triệu gói/writer, tránh mremap giữa lúc stress) */
 	for (i = 0; i < NUM_WRITERS; i++) {
-		if (bitmap_init(&g_bitmaps[i], 128 * 1024) < 0) {
+		if (bitmap_init(&g_bitmaps[i], 4 * 1024 * 1024) < 0) {
 			fprintf(stderr, "Failed to allocate bitmap\n");
 			return 1;
 		}
