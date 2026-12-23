@@ -1,6 +1,6 @@
 ========================================================
   sbpipe Full Test Suite (TC01 - TC16)
-  Date       : Wed Dec 23 05:16:00 AM UTC 2026
+  Date       : Wed Dec 23 05:38:40 AM UTC 2026
   Kernel     : 7.0.0-56-generic
   CPUs       : 3
   Stress time: 60s
@@ -67,53 +67,17 @@ make: Leaving directory '/home/nenong/project_ldd/buggy'
   ... elapsed 40/60 s
   ... elapsed 50/60 s
   ... elapsed 60/60 s
-  [sbpipe0 4W+4R 32B ] Written: 32182523 packets (1029840736 bytes)
-  [sbpipe0 4W+4R 32B ] Read   : 32182523 packets (1029840736 bytes)
+  [sbpipe0 4W+4R 32B ] Written: 6519114 packets (208611648 bytes)
+  [sbpipe0 4W+4R 32B ] Read   : 6519114 packets (208611648 bytes)
   [sbpipe0 Errors    ] corrupt=0, short_read=0, duplicate=0, missing=0, write_err=0, read_err=0
-  [sbpipe1 1W+1R 200B] Written: 539200504 bytes | Read: 539200504 bytes | Errors: 0
+  [sbpipe1 1W+1R 200B] Written: 97755688 bytes | Read: 97755688 bytes | Errors: 0
 [PASS] TC14: Stress test sbpipe0 (4W+4R, 32B) & sbpipe1 (1W+1R, 200B) (60 s) khong loi
 
 --- [Step 5] Running TC13 (rmmod Test) ---
 [PASS] TC13: rmmod bi tu choi khi con file mo va go sach sau khi dong het
 
 --- [Step 6] Running TC15 (dmesg Kernel Log Check) ---
-[FAIL] TC15: Phat hien canh bao/loi kernel trong dmesg!
---- Trich loi tu dmesg ---
-[29996.513488] sbpipe: registered 2 independent devices (major=239, minor=0..1, capacity=4096)
-[29996.558866] workqueue: do_free_init hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND
-[30189.866394] watchdog: BUG: soft lockup - CPU#1 stuck for 69s! [test_stress:25209]
-[30189.866732] Modules linked in: sbpipe(OE) isofs snd_seq_dummy snd_hrtimer qrtr intel_rapl_msr snd_intel8x0 snd_ac97_codec ac97_bus binfmt_misc snd_pcm snd_seq_midi intel_rapl_common snd_seq_midi_event nls_iso8859_1 snd_rawmidi snd_seq snd_seq_device snd_timer snd vmwgfx drm_ttm_helper i2c_piix4 i2c_smbus e1000 soundcore ttm input_leds joydev mac_hid sch_fq_codel efi_pstore hid_generic usbhid hid psmouse video ahci wmi ghash_clmulni_intel libahci vboxguest(OE) serio_raw pata_acpi lp ppdev parport msr dmi_sysfs autofs4 aesni_intel [last unloaded: sbpipe(OE)]
-[30189.867339] CPU: 1 UID: 0 PID: 25209 Comm: test_stress Tainted: G        W  OE       7.0.0-56-generic #56-Ubuntu PREEMPT(lazy) 
---
-[30189.868180] CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033
-[30189.868188] CR2: 000078e1342ce000 CR3: 000000001a8c4000 CR4: 00000000000506f0
-[30189.868204] Call Trace:
-[30189.868345]  <TASK>
-[30189.868668]  ? __pfx_flush_tlb_func+0x10/0x10
---
-[30189.877676] R13: 0000000000000000 R14: 0000000000201000 R15: 0000000000101000
-[30189.877705]  </TASK>
-[30189.877718] watchdog: BUG: soft lockup - CPU#0 stuck for 69s! [swapper/0:0]
-[30189.877741] Modules linked in: sbpipe(OE) isofs snd_seq_dummy snd_hrtimer qrtr intel_rapl_msr snd_intel8x0 snd_ac97_codec ac97_bus binfmt_misc snd_pcm snd_seq_midi intel_rapl_common snd_seq_midi_event nls_iso8859_1 snd_rawmidi snd_seq snd_seq_device snd_timer snd vmwgfx drm_ttm_helper i2c_piix4 i2c_smbus e1000 soundcore ttm input_leds joydev mac_hid sch_fq_codel efi_pstore hid_generic usbhid hid psmouse video ahci wmi ghash_clmulni_intel libahci vboxguest(OE) serio_raw pata_acpi lp ppdev parport msr dmi_sysfs autofs4 aesni_intel [last unloaded: sbpipe(OE)]
-[30189.878000] CPU: 0 UID: 0 PID: 0 Comm: swapper/0 Tainted: G        W  OEL      7.0.0-56-generic #56-Ubuntu PREEMPT(lazy) 
---
-[30189.878604] CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033
-[30189.878616] CR2: 00007f97c994a000 CR3: 000000008ee44000 CR4: 00000000000506f0
-[30189.878632] Call Trace:
-[30189.878640]  <TASK>
-[30189.878646]  ? default_idle+0x9/0x30
---
-[30189.880747]  common_startup_64+0x13e/0x141
-[30189.881231]  </TASK>
-[30189.881244] watchdog: BUG: soft lockup - CPU#2 stuck for 69s! [test_stress:25215]
-[30189.881267] Modules linked in: sbpipe(OE) isofs snd_seq_dummy snd_hrtimer qrtr intel_rapl_msr snd_intel8x0 snd_ac97_codec ac97_bus binfmt_misc snd_pcm snd_seq_midi intel_rapl_common snd_seq_midi_event nls_iso8859_1 snd_rawmidi snd_seq snd_seq_device snd_timer snd vmwgfx drm_ttm_helper i2c_piix4 i2c_smbus e1000 soundcore ttm input_leds joydev mac_hid sch_fq_codel efi_pstore hid_generic usbhid hid psmouse video ahci wmi ghash_clmulni_intel libahci vboxguest(OE) serio_raw pata_acpi lp ppdev parport msr dmi_sysfs autofs4 aesni_intel [last unloaded: sbpipe(OE)]
-[30189.881484] CPU: 2 UID: 0 PID: 25215 Comm: test_stress Tainted: G        W  OEL      7.0.0-56-generic #56-Ubuntu PREEMPT(lazy) 
---
-[30189.881925] CS:  0010 DS: 0000 ES: 0000 CR0: 0000000080050033
-[30189.881933] CR2: 000078e122f83000 CR3: 000000001a8c4000 CR4: 00000000000506f0
-[30189.881948] Call Trace:
-[30189.881956]  <TASK>
-[30189.881975]  __schedule+0x2a6/0x640
+[PASS] TC15: dmesg sach, khong co oops/BUG/WARNING
 
 --- [Step 7] Running TC16 (Bug Detection on buggy/sbpipe.ko) ---
 ========================================================
@@ -150,10 +114,10 @@ make: Leaving directory '/home/nenong/project_ldd/buggy'
 --- Chay test_stress (10s) tren buggy/sbpipe.ko (ky vong TC14 that bai) ---
 === TC14: Stress Test (sbpipe0: 4W+4R pkt=32B; sbpipe1: 1W+1R chunk=200B; 10 s) ===
   ... elapsed 10/10 s
-  [sbpipe0 4W+4R 32B ] Written: 1389100 packets (44451200 bytes)
-  [sbpipe0 4W+4R 32B ] Read   : 1346299 packets (43081568 bytes)
-  [sbpipe0 Errors    ] corrupt=105, short_read=0, duplicate=281787, missing=324588, write_err=0, read_err=0
-  [sbpipe1 1W+1R 200B] Written: 26080768 bytes | Read: 26080544 bytes | Errors: 0
+  [sbpipe0 4W+4R 32B ] Written: 1647547 packets (52721504 bytes)
+  [sbpipe0 4W+4R 32B ] Read   : 1589423 packets (50861536 bytes)
+  [sbpipe0 Errors    ] corrupt=140, short_read=0, duplicate=420366, missing=478490, write_err=0, read_err=0
+  [sbpipe1 1W+1R 200B] Written: 35430032 bytes | Read: 35431480 bytes | Errors: 0
 [FAIL] TC14: Phat hien loi tinh dung dan du lieu trong stress test
 
 [PASS] TC16: Bo test da phat hien duoc loi dong thoi tren buggy/sbpipe.ko!
@@ -161,5 +125,5 @@ make: Leaving directory '/home/nenong/project_ldd/buggy'
 ========================================================
   Full test log saved to         : /home/nenong/project_ldd/test_last_run.log
   Full dmesg (clean run) saved to: /home/nenong/project_ldd/dmesg_last_run.log
-  OVERALL RESULT: FAIL (exit 1)
+  OVERALL RESULT: PASS (TC01 - TC16, exit 0)
 ========================================================
